@@ -1,0 +1,5821 @@
+#include <Arduino_GFX_Library.h>
+#include <XPT2046_Touchscreen.h>
+#include <SPI.h>
+#include <Preferences.h>
+
+// ======================================================
+// ALERTA TEMPRANA - Region: Piura (Paita)
+// ======================================================
+//
+// ESP32 DevKit V1
+// TFT 4.0" SPI 480x320 V1.0
+// ST7796S
+// Touch XPT2046
+// HC-SR04
+// ARD-RDS: AO + DO
+// Buzzer mediante 2N2222
+//
+// ======================================================
+
+
+// ======================================================
+// TFT
+// ======================================================
+
+#define TFT_SCK   18
+#define TFT_MISO  19
+#define TFT_MOSI  23
+
+#define TFT_CS    5
+#define TFT_DC    27
+#define TFT_RST   4
+
+
+// ======================================================
+// TOUCH
+// ======================================================
+
+#define TOUCH_CS   33
+#define TOUCH_IRQ  32
+
+
+// ======================================================
+// MICRO SD
+// ======================================================
+
+#define SD_CS 13
+
+
+// ======================================================
+// HC-SR04
+// ======================================================
+
+#define TRIG_PIN 25
+#define ECHO_PIN 35
+
+
+// ======================================================
+// ARD-RDS
+// ======================================================
+
+#define RAIN_AO_PIN 34
+#define RAIN_DO_PIN 14
+
+
+// ======================================================
+// BUZZER
+// ======================================================
+
+#define BUZZER_PIN 26
+
+
+// ======================================================
+// PANTALLA
+// ======================================================
+
+#define SCREEN_W 480
+#define SCREEN_H 320
+
+
+// ======================================================
+// BUS SPI
+// ======================================================
+
+Arduino_DataBus *bus = new Arduino_ESP32SPI(
+  TFT_DC,
+  TFT_CS,
+  TFT_SCK,
+  TFT_MOSI,
+  TFT_MISO,
+  VSPI,
+  true
+);
+
+
+// ======================================================
+// ST7796S
+// ======================================================
+
+Arduino_GFX *gfx = new Arduino_ST7796(
+  bus,
+  TFT_RST,
+  1,
+  false
+);
+
+
+// ======================================================
+// TOUCH
+// ======================================================
+
+XPT2046_Touchscreen touch(
+  TOUCH_CS,
+  TOUCH_IRQ
+);
+
+
+// ======================================================
+// MEMORIA
+// ======================================================
+
+Preferences preferences;
+
+
+// ======================================================
+// RGB565
+// ======================================================
+
+uint16_t RGB565C(
+  uint8_t r,
+  uint8_t g,
+  uint8_t b
+) {
+
+  return (
+    ((r & 0xF8) << 8) |
+    ((g & 0xFC) << 3) |
+    (b >> 3)
+  );
+}
+
+
+// ======================================================
+// COLORES
+// ======================================================
+
+uint16_t C_WHITE;
+uint16_t C_BLACK;
+
+uint16_t C_TEXT;
+uint16_t C_MUTED;
+
+uint16_t C_BORDER;
+uint16_t C_PANEL;
+uint16_t C_PANEL2;
+
+uint16_t C_GREEN;
+uint16_t C_YELLOW;
+uint16_t C_ORANGE;
+uint16_t C_RED;
+
+uint16_t colorPrincipal;
+uint16_t colorPrincipalClaro;
+
+int temaActual = 0;
+
+
+// ======================================================
+// COLORES BASE
+// ======================================================
+
+void cargarColoresBase() {
+
+  C_WHITE =
+    RGB565C(255, 255, 255);
+
+  C_BLACK =
+    RGB565C(0, 0, 0);
+
+  C_TEXT =
+    RGB565C(39, 61, 79);
+
+  C_MUTED =
+    RGB565C(102, 122, 138);
+
+  C_BORDER =
+    RGB565C(205, 219, 230);
+
+  C_PANEL =
+    RGB565C(245, 249, 252);
+
+  C_PANEL2 =
+    RGB565C(231, 241, 248);
+
+  C_GREEN =
+    RGB565C(46, 160, 90);
+
+  C_YELLOW =
+    RGB565C(224, 169, 39);
+
+  C_ORANGE =
+    RGB565C(231, 126, 48);
+
+  C_RED =
+    RGB565C(215, 65, 65);
+}
+
+
+// ======================================================
+// TEMAS
+// ======================================================
+
+void aplicarTema(int tema) {
+
+  temaActual = tema;
+
+
+  if (tema == 0) {
+
+    colorPrincipal =
+      RGB565C(52, 132, 208);
+
+    colorPrincipalClaro =
+      RGB565C(219, 237, 251);
+  }
+
+  else if (tema == 1) {
+
+    colorPrincipal =
+      RGB565C(48, 169, 219);
+
+    colorPrincipalClaro =
+      RGB565C(221, 244, 252);
+  }
+
+  else if (tema == 2) {
+
+    colorPrincipal =
+      RGB565C(39, 166, 154);
+
+    colorPrincipalClaro =
+      RGB565C(219, 244, 241);
+  }
+
+  else {
+
+    colorPrincipal =
+      RGB565C(92, 126, 156);
+
+    colorPrincipalClaro =
+      RGB565C(226, 235, 242);
+  }
+}
+
+
+// ======================================================
+// PAGINAS
+// ======================================================
+
+enum Pagina {
+
+  PAG_PRINCIPAL,
+  PAG_MENU,
+  PAG_PERSONALIZAR,
+  PAG_ULTRASONICO,
+  PAG_LLUVIA,
+  PAG_BUZZER
+
+};
+
+
+Pagina paginaActual =
+  PAG_PRINCIPAL;
+
+
+// ======================================================
+// LECTURAS
+// ======================================================
+
+bool lecturasActivas = true;
+
+
+// ======================================================
+// ULTRASONICO
+// ======================================================
+
+float distanciaActual = -1.0;
+
+float distanciaMinima = 9999.0;
+
+float distanciaMaxima = 0.0;
+
+
+// ======================================================
+// REFERENCIA MAQUETA
+// ======================================================
+//
+// Sensor hasta el suelo:
+// 11 cm
+//
+
+const float DISTANCIA_SUELO =
+  11.0;
+
+
+// ======================================================
+// ALTURA AGUA
+// ======================================================
+
+float alturaAgua = 0;
+
+
+// ======================================================
+// ESTADO AGUA
+// ======================================================
+
+enum EstadoAgua {
+
+  AGUA_NORMAL,
+  AGUA_EMPOZADA,
+  AGUA_PELIGRO,
+  AGUA_EVACUACION
+
+};
+
+
+EstadoAgua estadoAgua =
+  AGUA_NORMAL;
+
+
+// ======================================================
+// LLUVIA ARD-RDS
+// ======================================================
+
+int lluviaRaw = 0;
+
+bool lluviaDigitalDetectada =
+  false;
+
+int lluviaDigitalRaw =
+  HIGH;
+
+float lluviaPorcentaje = 0;
+
+float lluviaMinima = 100;
+
+float lluviaMaxima = 0;
+
+
+// ======================================================
+// CALIBRACION MANUAL LLUVIA
+// ======================================================
+//
+// Estos valores solamente se usan después
+// de calibrar manualmente.
+//
+// MARCAR SECO
+// MARCAR MOJADO
+//
+
+int lluviaSeco = 3500;
+
+int lluviaMojado = 1200;
+
+bool lluviaCalibracionManual =
+  false;
+
+
+// ======================================================
+// NUEVO:
+// CALIBRACION AUTOMATICA DEL ARD-RDS
+// ======================================================
+//
+// Si el usuario todavía no hizo la calibración manual,
+// el programa aprende automáticamente.
+//
+// lluviaSecoAuto:
+// valor AO observado con DO en estado seco.
+//
+// direccionLluvia:
+// -1 = AO disminuye al mojarse
+// +1 = AO aumenta al mojarse
+//  0 = todavía no sabemos
+//
+
+float lluviaSecoAuto = -1.0;
+
+int direccionLluvia = 0;
+
+
+// Porcentaje anterior para suavizar cambios
+
+float lluviaPorcentajeFiltrado = 0;
+
+
+// ======================================================
+// BUZZER
+// ======================================================
+
+bool buzzerAutomatico =
+  true;
+
+bool buzzerActivo =
+  false;
+
+bool buzzerSilenciado =
+  false;
+
+unsigned long buzzerPruebaHasta =
+  0;
+
+
+// ======================================================
+// PITIDO PELIGRO
+// ======================================================
+
+const unsigned long BUZZER_BEEP_INTERVAL =
+  180;
+
+
+// ======================================================
+// TEMPORIZADORES
+// ======================================================
+
+unsigned long tiempoSensor = 0;
+
+unsigned long tiempoHistorial = 0;
+
+unsigned long tiempoUI = 0;
+
+
+const unsigned long INTERVALO_SENSOR =
+  300;
+
+const unsigned long INTERVALO_HISTORIAL =
+  700;
+
+const unsigned long INTERVALO_UI =
+  450;
+
+
+// ======================================================
+// HISTORIAL
+// ======================================================
+
+#define HISTORY_SIZE 80
+
+
+float historialDistancia[
+  HISTORY_SIZE
+];
+
+
+float historialLluvia[
+  HISTORY_SIZE
+];
+
+
+int historialPos = 0;
+
+int historialCantidad = 0;
+
+
+// ======================================================
+// TOUCH 9 PUNTOS
+// ======================================================
+
+const int CAL_X[3] = {
+
+  20,
+  240,
+  459
+
+};
+
+
+const int CAL_Y[3] = {
+
+  20,
+  160,
+  299
+
+};
+
+
+// ======================================================
+// ESTRUCTURA TOUCH
+// ======================================================
+
+struct PuntoCal {
+
+  float rawX;
+
+  float rawY;
+
+  float screenX;
+
+  float screenY;
+
+};
+
+
+PuntoCal puntos[9];
+
+
+// ======================================================
+// TOUCH GUARDADO
+// ======================================================
+
+struct TouchGuardado {
+
+  uint32_t firma;
+
+  int16_t rawX[9];
+
+  int16_t rawY[9];
+
+};
+
+
+const uint32_t FIRMA_TOUCH =
+  0x50414954;
+
+
+// ======================================================
+// MEDIANA INT
+// ======================================================
+
+int medianaInt(
+  int datos[],
+  int cantidad
+) {
+
+  for (
+    int i = 0;
+    i < cantidad - 1;
+    i++
+  ) {
+
+    for (
+      int j = i + 1;
+      j < cantidad;
+      j++
+    ) {
+
+      if (
+        datos[j] <
+        datos[i]
+      ) {
+
+        int temp =
+          datos[i];
+
+        datos[i] =
+          datos[j];
+
+        datos[j] =
+          temp;
+      }
+    }
+  }
+
+
+  return
+    datos[
+      cantidad / 2
+    ];
+}
+
+
+// ======================================================
+// MEDIANA FLOAT
+// ======================================================
+
+float medianaFloat(
+  float datos[],
+  int cantidad
+) {
+
+  for (
+    int i = 0;
+    i < cantidad - 1;
+    i++
+  ) {
+
+    for (
+      int j = i + 1;
+      j < cantidad;
+      j++
+    ) {
+
+      if (
+        datos[j] <
+        datos[i]
+      ) {
+
+        float temp =
+          datos[i];
+
+        datos[i] =
+          datos[j];
+
+        datos[j] =
+          temp;
+      }
+    }
+  }
+
+
+  return
+    datos[
+      cantidad / 2
+    ];
+}
+
+
+// ======================================================
+// LIMITAR FLOAT
+// ======================================================
+
+float limitarFloat(
+  float valor,
+  float minimo,
+  float maximo
+) {
+
+  if (
+    valor < minimo
+  ) {
+
+    return minimo;
+  }
+
+
+  if (
+    valor > maximo
+  ) {
+
+    return maximo;
+  }
+
+
+  return valor;
+}
+
+
+// ======================================================
+// GUARDAR TOUCH
+// ======================================================
+
+void guardarTouch() {
+
+  TouchGuardado datos;
+
+
+  datos.firma =
+    FIRMA_TOUCH;
+
+
+  for (
+    int i = 0;
+    i < 9;
+    i++
+  ) {
+
+    datos.rawX[i] =
+      (int)puntos[i].rawX;
+
+    datos.rawY[i] =
+      (int)puntos[i].rawY;
+  }
+
+
+  preferences.begin(
+    "alertaPaita",
+    false
+  );
+
+
+  preferences.putBytes(
+    "touch9",
+    &datos,
+    sizeof(datos)
+  );
+
+
+  preferences.end();
+}
+
+
+// ======================================================
+// CARGAR TOUCH
+// ======================================================
+
+bool cargarTouch() {
+
+  TouchGuardado datos;
+
+
+  preferences.begin(
+    "alertaPaita",
+    true
+  );
+
+
+  size_t longitud =
+    preferences.getBytesLength(
+      "touch9"
+    );
+
+
+  if (
+    longitud !=
+    sizeof(datos)
+  ) {
+
+    preferences.end();
+
+    return false;
+  }
+
+
+  preferences.getBytes(
+    "touch9",
+    &datos,
+    sizeof(datos)
+  );
+
+
+  preferences.end();
+
+
+  if (
+    datos.firma !=
+    FIRMA_TOUCH
+  ) {
+
+    return false;
+  }
+
+
+  int indice = 0;
+
+
+  for (
+    int fila = 0;
+    fila < 3;
+    fila++
+  ) {
+
+    for (
+      int columna = 0;
+      columna < 3;
+      columna++
+    ) {
+
+      puntos[indice].rawX =
+        datos.rawX[indice];
+
+
+      puntos[indice].rawY =
+        datos.rawY[indice];
+
+
+      puntos[indice].screenX =
+        CAL_X[columna];
+
+
+      puntos[indice].screenY =
+        CAL_Y[fila];
+
+
+      indice++;
+    }
+  }
+
+
+  return true;
+}
+
+
+// ======================================================
+// OBJETIVO TOUCH
+// ======================================================
+
+void dibujarObjetivo(
+  int x,
+  int y
+) {
+
+  gfx->drawCircle(
+    x,
+    y,
+    11,
+    C_TEXT
+  );
+
+
+  gfx->drawCircle(
+    x,
+    y,
+    6,
+    colorPrincipal
+  );
+
+
+  gfx->drawFastHLine(
+    x - 18,
+    y,
+    37,
+    C_TEXT
+  );
+
+
+  gfx->drawFastVLine(
+    x,
+    y - 18,
+    37,
+    C_TEXT
+  );
+
+
+  gfx->fillCircle(
+    x,
+    y,
+    3,
+    C_RED
+  );
+}
+
+
+// ======================================================
+// LEER PUNTO RAW TOUCH
+// ======================================================
+
+bool leerPuntoRaw(
+  int &rx,
+  int &ry
+) {
+
+  const int N = 21;
+
+
+  int xs[N];
+
+  int ys[N];
+
+
+  int cantidad = 0;
+
+
+  while (
+    !touch.touched()
+  ) {
+
+    delay(5);
+  }
+
+
+  delay(100);
+
+
+  unsigned long inicio =
+    millis();
+
+
+  while (
+
+    touch.touched() &&
+
+    cantidad < N &&
+
+    millis() - inicio <
+    1800
+
+  ) {
+
+    TS_Point p =
+      touch.getPoint();
+
+
+    if (
+
+      p.z >= 350 &&
+
+      p.z <= 3000
+
+    ) {
+
+      xs[cantidad] =
+        p.x;
+
+
+      ys[cantidad] =
+        p.y;
+
+
+      cantidad++;
+    }
+
+
+    delay(10);
+  }
+
+
+  if (
+    cantidad < 7
+  ) {
+
+    return false;
+  }
+
+
+  rx =
+    medianaInt(
+      xs,
+      cantidad
+    );
+
+
+  ry =
+    medianaInt(
+      ys,
+      cantidad
+    );
+
+
+  while (
+    touch.touched()
+  ) {
+
+    delay(10);
+  }
+
+
+  delay(150);
+
+
+  return true;
+}
+
+
+// ======================================================
+// CALIBRAR TOUCH
+// ======================================================
+
+void calibrarTouch() {
+
+  int numero = 0;
+
+
+  for (
+    int fila = 0;
+    fila < 3;
+    fila++
+  ) {
+
+    for (
+      int columna = 0;
+      columna < 3;
+      columna++
+    ) {
+
+      bool correcto =
+        false;
+
+
+      while (
+        !correcto
+      ) {
+
+        gfx->fillScreen(
+          C_WHITE
+        );
+
+
+        gfx->setTextColor(
+          C_TEXT
+        );
+
+
+        gfx->setTextSize(
+          2
+        );
+
+
+        gfx->setCursor(
+          155,
+          145
+        );
+
+
+        gfx->print(
+          "CALIBRACION "
+        );
+
+
+        gfx->print(
+          numero + 1
+        );
+
+
+        gfx->print(
+          "/9"
+        );
+
+
+        int sx =
+          CAL_X[columna];
+
+
+        int sy =
+          CAL_Y[fila];
+
+
+        dibujarObjetivo(
+          sx,
+          sy
+        );
+
+
+        int rx;
+
+        int ry;
+
+
+        correcto =
+          leerPuntoRaw(
+            rx,
+            ry
+          );
+
+
+        if (
+          !correcto
+        ) {
+
+          gfx->fillScreen(
+            C_RED
+          );
+
+
+          gfx->setTextColor(
+            C_WHITE
+          );
+
+
+          gfx->setCursor(
+            140,
+            150
+          );
+
+
+          gfx->print(
+            "REPITA EL TOQUE"
+          );
+
+
+          delay(700);
+
+
+          continue;
+        }
+
+
+        puntos[numero].rawX =
+          rx;
+
+
+        puntos[numero].rawY =
+          ry;
+
+
+        puntos[numero].screenX =
+          sx;
+
+
+        puntos[numero].screenY =
+          sy;
+
+
+        Serial.print(
+          "P"
+        );
+
+
+        Serial.print(
+          numero + 1
+        );
+
+
+        Serial.print(
+          " X="
+        );
+
+
+        Serial.print(
+          rx
+        );
+
+
+        Serial.print(
+          " Y="
+        );
+
+
+        Serial.println(
+          ry
+        );
+
+
+        gfx->fillCircle(
+          sx,
+          sy,
+          10,
+          C_GREEN
+        );
+
+
+        numero++;
+
+
+        delay(300);
+      }
+    }
+  }
+
+
+  guardarTouch();
+}
+
+
+// ======================================================
+// TRANSFORMACION TRIANGULAR
+// ======================================================
+
+bool transformarTriangulo(
+
+  float px,
+  float py,
+
+  int indiceA,
+  int indiceB,
+  int indiceC,
+
+  float &salidaX,
+  float &salidaY,
+
+  float &calidad
+
+) {
+
+  float Ax =
+    puntos[indiceA].rawX;
+
+  float Ay =
+    puntos[indiceA].rawY;
+
+  float Bx =
+    puntos[indiceB].rawX;
+
+  float By =
+    puntos[indiceB].rawY;
+
+  float Cx =
+    puntos[indiceC].rawX;
+
+  float Cy =
+    puntos[indiceC].rawY;
+
+
+  float denominador =
+
+    (By - Cy) *
+    (Ax - Cx)
+
+    +
+
+    (Cx - Bx) *
+    (Ay - Cy);
+
+
+  if (
+
+    denominador > -0.0001
+
+    &&
+
+    denominador < 0.0001
+
+  ) {
+
+    return false;
+  }
+
+
+  float w1 =
+
+    (
+      (By - Cy) *
+      (px - Cx)
+
+      +
+
+      (Cx - Bx) *
+      (py - Cy)
+    )
+
+    /
+    denominador;
+
+
+  float w2 =
+
+    (
+      (Cy - Ay) *
+      (px - Cx)
+
+      +
+
+      (Ax - Cx) *
+      (py - Cy)
+    )
+
+    /
+    denominador;
+
+
+  float w3 =
+
+    1.0 -
+    w1 -
+    w2;
+
+
+  calidad =
+    w1;
+
+
+  if (
+    w2 < calidad
+  ) {
+
+    calidad =
+      w2;
+  }
+
+
+  if (
+    w3 < calidad
+  ) {
+
+    calidad =
+      w3;
+  }
+
+
+  salidaX =
+
+    w1 *
+    puntos[indiceA].screenX
+
+    +
+
+    w2 *
+    puntos[indiceB].screenX
+
+    +
+
+    w3 *
+    puntos[indiceC].screenX;
+
+
+  salidaY =
+
+    w1 *
+    puntos[indiceA].screenY
+
+    +
+
+    w2 *
+    puntos[indiceB].screenY
+
+    +
+
+    w3 *
+    puntos[indiceC].screenY;
+
+
+  return true;
+}
+
+
+// ======================================================
+// RAW -> PIXEL
+// ======================================================
+
+void rawAPixel(
+  int rawX,
+  int rawY,
+  int &x,
+  int &y
+) {
+
+  const int triangulos[8][3] = {
+
+    {0,1,4},
+    {0,4,3},
+
+    {1,2,5},
+    {1,5,4},
+
+    {3,4,7},
+    {3,7,6},
+
+    {4,5,8},
+    {4,8,7}
+
+  };
+
+
+  float mejorX = 0;
+
+  float mejorY = 0;
+
+  float mejorCalidad =
+    -999999.0;
+
+
+  for (
+    int i = 0;
+    i < 8;
+    i++
+  ) {
+
+    float tx;
+
+    float ty;
+
+    float calidad;
+
+
+    bool valido =
+      transformarTriangulo(
+
+        rawX,
+        rawY,
+
+        triangulos[i][0],
+        triangulos[i][1],
+        triangulos[i][2],
+
+        tx,
+        ty,
+
+        calidad
+      );
+
+
+    if (
+      !valido
+    ) {
+
+      continue;
+    }
+
+
+    if (
+      calidad >= -0.02
+    ) {
+
+      mejorX =
+        tx;
+
+      mejorY =
+        ty;
+
+      break;
+    }
+
+
+    if (
+      calidad >
+      mejorCalidad
+    ) {
+
+      mejorCalidad =
+        calidad;
+
+      mejorX =
+        tx;
+
+      mejorY =
+        ty;
+    }
+  }
+
+
+  x =
+    (int)round(
+      mejorX
+    );
+
+
+  y =
+    (int)round(
+      mejorY
+    );
+
+
+  x =
+    map(
+
+      x,
+
+      CAL_X[0],
+      CAL_X[2],
+
+      0,
+      SCREEN_W - 1
+    );
+
+
+  y =
+    map(
+
+      y,
+
+      CAL_Y[0],
+      CAL_Y[2],
+
+      0,
+      SCREEN_H - 1
+    );
+
+
+  x =
+    constrain(
+      x,
+      0,
+      SCREEN_W - 1
+    );
+
+
+  y =
+    constrain(
+      y,
+      0,
+      SCREEN_H - 1
+    );
+}
+
+
+// ======================================================
+// TOUCH NORMAL
+// ======================================================
+
+bool leerTouch(
+  int &x,
+  int &y
+) {
+
+  if (
+    !touch.touched()
+  ) {
+
+    return false;
+  }
+
+
+  const int N = 5;
+
+
+  int xs[N];
+
+  int ys[N];
+
+
+  int cantidad = 0;
+
+
+  for (
+    int i = 0;
+    i < N;
+    i++
+  ) {
+
+    if (
+      !touch.touched()
+    ) {
+
+      break;
+    }
+
+
+    TS_Point p =
+      touch.getPoint();
+
+
+    if (
+
+      p.z >= 300 &&
+
+      p.z <= 3000
+
+    ) {
+
+      xs[cantidad] =
+        p.x;
+
+
+      ys[cantidad] =
+        p.y;
+
+
+      cantidad++;
+    }
+
+
+    delay(3);
+  }
+
+
+  if (
+    cantidad < 2
+  ) {
+
+    return false;
+  }
+
+
+  int rx =
+    medianaInt(
+      xs,
+      cantidad
+    );
+
+
+  int ry =
+    medianaInt(
+      ys,
+      cantidad
+    );
+
+
+  rawAPixel(
+    rx,
+    ry,
+    x,
+    y
+  );
+
+
+  return true;
+}
+
+
+// ======================================================
+// HC-SR04
+// ======================================================
+
+float medirUltrasonicoUnaVez() {
+
+  digitalWrite(
+    TRIG_PIN,
+    LOW
+  );
+
+
+  delayMicroseconds(3);
+
+
+  digitalWrite(
+    TRIG_PIN,
+    HIGH
+  );
+
+
+  delayMicroseconds(10);
+
+
+  digitalWrite(
+    TRIG_PIN,
+    LOW
+  );
+
+
+  unsigned long duracion =
+    pulseIn(
+      ECHO_PIN,
+      HIGH,
+      30000
+    );
+
+
+  if (
+    duracion == 0
+  ) {
+
+    return -1;
+  }
+
+
+  float distancia =
+
+    duracion *
+    0.0343 /
+    2.0;
+
+
+  if (
+
+    distancia < 2 ||
+
+    distancia > 400
+
+  ) {
+
+    return -1;
+  }
+
+
+  return distancia;
+}
+
+
+// ======================================================
+// ULTRASONICO FILTRADO
+// ======================================================
+
+float medirUltrasonico() {
+
+  const int N = 5;
+
+
+  float valores[N];
+
+
+  int cantidad = 0;
+
+
+  for (
+    int i = 0;
+    i < N;
+    i++
+  ) {
+
+    float valor =
+      medirUltrasonicoUnaVez();
+
+
+    if (
+      valor > 0
+    ) {
+
+      valores[cantidad] =
+        valor;
+
+
+      cantidad++;
+    }
+
+
+    delay(8);
+  }
+
+
+  if (
+    cantidad == 0
+  ) {
+
+    return -1;
+  }
+
+
+  return
+    medianaFloat(
+      valores,
+      cantidad
+    );
+}
+
+
+// ======================================================
+// ESTADO DEL AGUA
+// ======================================================
+
+void actualizarEstadoAgua() {
+
+  if (
+    distanciaActual <= 0
+  ) {
+
+    alturaAgua = 0;
+
+    estadoAgua =
+      AGUA_NORMAL;
+
+    return;
+  }
+
+
+  alturaAgua =
+
+    DISTANCIA_SUELO -
+    distanciaActual;
+
+
+  if (
+    alturaAgua < 0
+  ) {
+
+    alturaAgua = 0;
+  }
+
+
+  // < 10 cm
+  // EVACUACION
+
+  if (
+    distanciaActual < 10.0
+  ) {
+
+    estadoAgua =
+      AGUA_EVACUACION;
+  }
+
+
+  // 10 - 10.5
+  // PELIGRO
+
+  else if (
+    distanciaActual <= 10.5
+  ) {
+
+    estadoAgua =
+      AGUA_PELIGRO;
+  }
+
+
+  // >10.5 y <11
+  // AGUA EMPOZADA
+
+  else if (
+    distanciaActual < 11.0
+  ) {
+
+    estadoAgua =
+      AGUA_EMPOZADA;
+  }
+
+
+  else {
+
+    estadoAgua =
+      AGUA_NORMAL;
+  }
+}
+
+
+// ======================================================
+// TEXTO AGUA
+// ======================================================
+
+const char* textoEstadoAgua() {
+
+  switch (
+    estadoAgua
+  ) {
+
+    case AGUA_EMPOZADA:
+
+      return
+        "AGUA EMPOZADA";
+
+
+    case AGUA_PELIGRO:
+
+      return
+        "PELIGRO";
+
+
+    case AGUA_EVACUACION:
+
+      return
+        "EVACUACION";
+
+
+    default:
+
+      return
+        "NORMAL";
+  }
+}
+
+
+// ======================================================
+// COLOR AGUA
+// ======================================================
+
+uint16_t colorEstadoAgua() {
+
+  switch (
+    estadoAgua
+  ) {
+
+    case AGUA_EMPOZADA:
+
+      return
+        colorPrincipal;
+
+
+    case AGUA_PELIGRO:
+
+      return
+        C_ORANGE;
+
+
+    case AGUA_EVACUACION:
+
+      return
+        C_RED;
+
+
+    default:
+
+      return
+        C_GREEN;
+  }
+}
+
+
+// ======================================================
+// ARD-RDS AO
+// ======================================================
+
+int medirLluviaAnalogica() {
+
+  const int N = 15;
+
+
+  int valores[N];
+
+
+  for (
+    int i = 0;
+    i < N;
+    i++
+  ) {
+
+    valores[i] =
+      analogRead(
+        RAIN_AO_PIN
+      );
+
+
+    delay(2);
+  }
+
+
+  return
+    medianaInt(
+      valores,
+      N
+    );
+}
+
+
+// ======================================================
+// ARD-RDS DO
+// ======================================================
+
+void medirLluviaDigital() {
+
+  lluviaDigitalRaw =
+    digitalRead(
+      RAIN_DO_PIN
+    );
+
+
+  // En ARD-RDS / LM393 normalmente:
+  //
+  // LOW  = detecta agua
+  // HIGH = seco
+
+  lluviaDigitalDetectada =
+
+    (
+      lluviaDigitalRaw ==
+      LOW
+    );
+}
+
+
+// ======================================================
+// NUEVA CONVERSION DE LLUVIA
+// ======================================================
+//
+// ESTA ES LA PARTE QUE CORRIGE EL 0%.
+//
+// Tiene dos modos:
+//
+// 1. MANUAL
+//    si ya pulsaste MARCAR SECO y MARCAR MOJADO.
+//
+// 2. AUTOMATICO
+//    aprende el estado seco y detecta si AO sube
+//    o baja al mojarse.
+//
+// ======================================================
+
+float calcularPorcentajeLluvia(
+  int raw
+) {
+
+  float nuevoPorcentaje =
+    0.0;
+
+
+  // ===================================================
+  // MODO MANUAL
+  // ===================================================
+
+  if (
+    lluviaCalibracionManual
+
+    &&
+
+    abs(
+      lluviaSeco -
+      lluviaMojado
+    ) > 20
+  ) {
+
+    nuevoPorcentaje =
+
+      100.0 *
+
+      (
+        (float)raw -
+        (float)lluviaSeco
+      )
+
+      /
+
+      (
+        (float)lluviaMojado -
+        (float)lluviaSeco
+      );
+
+
+    nuevoPorcentaje =
+      limitarFloat(
+        nuevoPorcentaje,
+        0.0,
+        100.0
+      );
+
+
+    lluviaPorcentajeFiltrado =
+
+      lluviaPorcentajeFiltrado *
+      0.65
+
+      +
+
+      nuevoPorcentaje *
+      0.35;
+
+
+    return
+      limitarFloat(
+        lluviaPorcentajeFiltrado,
+        0.0,
+        100.0
+      );
+  }
+
+
+  // ===================================================
+  // MODO AUTOMATICO
+  // ===================================================
+
+
+  // ---------------------------------------------------
+  // SENSOR SECO
+  // ---------------------------------------------------
+
+  if (
+    !lluviaDigitalDetectada
+  ) {
+
+    // Primera referencia seca
+
+    if (
+      lluviaSecoAuto < 0
+    ) {
+
+      lluviaSecoAuto =
+        raw;
+    }
+
+    else {
+
+      // Actualización lenta de la referencia seca
+
+      lluviaSecoAuto =
+
+        lluviaSecoAuto *
+        0.98
+
+        +
+
+        raw *
+        0.02;
+    }
+
+
+    direccionLluvia =
+      0;
+
+
+    // El porcentaje vuelve suavemente a cero
+
+    lluviaPorcentajeFiltrado *=
+      0.65;
+
+
+    if (
+      lluviaPorcentajeFiltrado <
+      0.5
+    ) {
+
+      lluviaPorcentajeFiltrado =
+        0;
+    }
+
+
+    return
+      lluviaPorcentajeFiltrado;
+  }
+
+
+  // ---------------------------------------------------
+  // LLUVIA DETECTADA
+  // ---------------------------------------------------
+
+
+  // Si por casualidad encendió ya mojado
+
+  if (
+    lluviaSecoAuto < 0
+  ) {
+
+    // En la mayoría de estos módulos,
+    // seco se aproxima a la parte alta del ADC.
+
+    lluviaSecoAuto =
+      4095;
+  }
+
+
+  // ---------------------------------------------------
+  // IDENTIFICAR DIRECCION DEL SENSOR
+  // ---------------------------------------------------
+
+  if (
+    direccionLluvia == 0
+  ) {
+
+    float diferencia =
+
+      (float)raw -
+      lluviaSecoAuto;
+
+
+    if (
+      diferencia < -15
+    ) {
+
+      // AO baja con agua
+
+      direccionLluvia =
+        -1;
+    }
+
+    else if (
+      diferencia > 15
+    ) {
+
+      // AO aumenta con agua
+
+      direccionLluvia =
+        1;
+    }
+
+    else {
+
+      // Comportamiento típico de estos sensores
+
+      direccionLluvia =
+        -1;
+    }
+  }
+
+
+  // ===================================================
+  // AO DISMINUYE AL MOJARSE
+  // ===================================================
+
+  if (
+    direccionLluvia ==
+    -1
+  ) {
+
+    float rango =
+
+      lluviaSecoAuto;
+
+
+    if (
+      rango < 100
+    ) {
+
+      rango =
+        100;
+    }
+
+
+    nuevoPorcentaje =
+
+      (
+        lluviaSecoAuto -
+        raw
+      )
+
+      /
+
+      rango
+
+      *
+
+      100.0;
+  }
+
+
+  // ===================================================
+  // AO AUMENTA AL MOJARSE
+  // ===================================================
+
+  else {
+
+    float rango =
+
+      4095.0 -
+      lluviaSecoAuto;
+
+
+    if (
+      rango < 100
+    ) {
+
+      rango =
+        100;
+    }
+
+
+    nuevoPorcentaje =
+
+      (
+        raw -
+        lluviaSecoAuto
+      )
+
+      /
+
+      rango
+
+      *
+
+      100.0;
+  }
+
+
+  nuevoPorcentaje =
+    limitarFloat(
+      nuevoPorcentaje,
+      0.0,
+      100.0
+    );
+
+
+  // ===================================================
+  // DO CONFIRMA AGUA
+  // ===================================================
+  //
+  // Si DO ya afirma que hay agua,
+  // no tiene sentido mostrar exactamente 0%.
+  //
+  // Dejamos un mínimo de 3%.
+  //
+
+  if (
+    lluviaDigitalDetectada
+
+    &&
+
+    nuevoPorcentaje < 3.0
+  ) {
+
+    nuevoPorcentaje =
+      3.0;
+  }
+
+
+  // ===================================================
+  // SUAVIZADO
+  // ===================================================
+
+  lluviaPorcentajeFiltrado =
+
+    lluviaPorcentajeFiltrado *
+    0.65
+
+    +
+
+    nuevoPorcentaje *
+    0.35;
+
+
+  return
+    limitarFloat(
+      lluviaPorcentajeFiltrado,
+      0.0,
+      100.0
+    );
+}
+
+
+// ======================================================
+// TEXTO LLUVIA
+// ======================================================
+
+const char* textoLluvia() {
+
+  if (
+    !lluviaDigitalDetectada
+
+    &&
+
+    lluviaPorcentaje < 5
+  ) {
+
+    return
+      "SECO";
+  }
+
+
+  if (
+    lluviaPorcentaje < 35
+  ) {
+
+    return
+      "LEVE";
+  }
+
+
+  if (
+    lluviaPorcentaje < 70
+  ) {
+
+    return
+      "MODERADA";
+  }
+
+
+  return
+    "INTENSA";
+}
+
+
+// ======================================================
+// COLOR LLUVIA
+// ======================================================
+
+uint16_t colorEstadoLluvia() {
+
+  if (
+    !lluviaDigitalDetectada
+
+    &&
+
+    lluviaPorcentaje < 5
+  ) {
+
+    return
+      C_GREEN;
+  }
+
+
+  if (
+    lluviaPorcentaje < 35
+  ) {
+
+    return
+      colorPrincipal;
+  }
+
+
+  if (
+    lluviaPorcentaje < 70
+  ) {
+
+    return
+      C_YELLOW;
+  }
+
+
+  return
+    C_RED;
+}
+
+
+// ======================================================
+// GUARDAR CALIBRACION LLUVIA
+// ======================================================
+
+void guardarCalibracionLluvia() {
+
+  preferences.begin(
+    "alertaPaita",
+    false
+  );
+
+
+  preferences.putInt(
+    "rainDry",
+    lluviaSeco
+  );
+
+
+  preferences.putInt(
+    "rainWet",
+    lluviaMojado
+  );
+
+
+  preferences.putBool(
+    "rainCal",
+    true
+  );
+
+
+  preferences.end();
+
+
+  lluviaCalibracionManual =
+    true;
+
+
+  Serial.println();
+  Serial.println(
+    "CALIBRACION DE LLUVIA GUARDADA"
+  );
+
+
+  Serial.print(
+    "SECO="
+  );
+
+  Serial.print(
+    lluviaSeco
+  );
+
+
+  Serial.print(
+    " | MOJADO="
+  );
+
+  Serial.println(
+    lluviaMojado
+  );
+}
+
+
+// ======================================================
+// CARGAR CALIBRACION LLUVIA
+// ======================================================
+
+void cargarCalibracionLluvia() {
+
+  preferences.begin(
+    "alertaPaita",
+    true
+  );
+
+
+  lluviaSeco =
+    preferences.getInt(
+      "rainDry",
+      3500
+    );
+
+
+  lluviaMojado =
+    preferences.getInt(
+      "rainWet",
+      1200
+    );
+
+
+  lluviaCalibracionManual =
+    preferences.getBool(
+      "rainCal",
+      false
+    );
+
+
+  preferences.end();
+
+
+  Serial.print(
+    "Calibracion lluvia: "
+  );
+
+
+  Serial.println(
+    lluviaCalibracionManual
+      ?
+      "MANUAL"
+      :
+      "AUTOMATICA"
+  );
+}
+
+
+// ======================================================
+// BUZZER
+// ======================================================
+
+void establecerBuzzer(
+  bool estado
+) {
+
+  buzzerActivo =
+    estado;
+
+
+  digitalWrite(
+
+    BUZZER_PIN,
+
+    estado
+      ?
+      HIGH
+      :
+      LOW
+  );
+}
+
+
+// ======================================================
+// ALERTA
+// ======================================================
+
+bool existeAlerta() {
+
+  return (
+
+    estadoAgua ==
+    AGUA_PELIGRO
+
+    ||
+
+    estadoAgua ==
+    AGUA_EVACUACION
+
+  );
+}
+
+
+// ======================================================
+// ACTUALIZAR BUZZER
+// ======================================================
+
+void actualizarBuzzer() {
+
+  unsigned long ahora =
+    millis();
+
+
+  // PRUEBA
+
+  if (
+
+    (long)(
+      buzzerPruebaHasta -
+      ahora
+    )
+
+    > 0
+  ) {
+
+    establecerBuzzer(
+      true
+    );
+
+    return;
+  }
+
+
+  // LECTURAS OFF
+
+  if (
+    !lecturasActivas
+  ) {
+
+    establecerBuzzer(
+      false
+    );
+
+    return;
+  }
+
+
+  // AUTO OFF
+
+  if (
+    !buzzerAutomatico
+  ) {
+
+    establecerBuzzer(
+      false
+    );
+
+    return;
+  }
+
+
+  // SILENCIADO
+
+  if (
+    buzzerSilenciado
+  ) {
+
+    if (
+
+      estadoAgua ==
+      AGUA_NORMAL
+
+      ||
+
+      estadoAgua ==
+      AGUA_EMPOZADA
+    ) {
+
+      buzzerSilenciado =
+        false;
+    }
+
+    else {
+
+      establecerBuzzer(
+        false
+      );
+
+      return;
+    }
+  }
+
+
+  // ===================================================
+  // EVACUACION
+  //
+  // <10 cm
+  // sonido permanente
+  // ===================================================
+
+  if (
+    estadoAgua ==
+    AGUA_EVACUACION
+  ) {
+
+    establecerBuzzer(
+      true
+    );
+
+    return;
+  }
+
+
+  // ===================================================
+  // PELIGRO
+  //
+  // 10 - 10.5 cm
+  // pitido repetitivo
+  // ===================================================
+
+  if (
+    estadoAgua ==
+    AGUA_PELIGRO
+  ) {
+
+    bool sonar =
+
+      (
+        (
+          millis() /
+          BUZZER_BEEP_INTERVAL
+        )
+
+        %
+
+        2
+      )
+
+      ==
+
+      0;
+
+
+    establecerBuzzer(
+      sonar
+    );
+
+    return;
+  }
+
+
+  establecerBuzzer(
+    false
+  );
+}
+
+
+// ======================================================
+// HISTORIAL
+// ======================================================
+
+void guardarDatoHistorial() {
+
+  historialDistancia[
+    historialPos
+  ] =
+    distanciaActual;
+
+
+  historialLluvia[
+    historialPos
+  ] =
+    lluviaPorcentaje;
+
+
+  historialPos++;
+
+
+  if (
+    historialPos >=
+    HISTORY_SIZE
+  ) {
+
+    historialPos =
+      0;
+  }
+
+
+  if (
+    historialCantidad <
+    HISTORY_SIZE
+  ) {
+
+    historialCantidad++;
+  }
+}
+
+
+// ======================================================
+// INDICE HISTORIAL
+// ======================================================
+
+int obtenerIndiceHistorial(
+  int posicion
+) {
+
+  if (
+    historialCantidad <
+    HISTORY_SIZE
+  ) {
+
+    return posicion;
+  }
+
+
+  return (
+
+    historialPos +
+    posicion
+
+  )
+
+  %
+
+  HISTORY_SIZE;
+}
+
+
+// ======================================================
+// TARJETA
+// ======================================================
+
+void dibujarTarjeta(
+  int x,
+  int y,
+  int w,
+  int h
+) {
+
+  gfx->fillRoundRect(
+    x,
+    y,
+    w,
+    h,
+    10,
+    C_PANEL
+  );
+
+
+  gfx->drawRoundRect(
+    x,
+    y,
+    w,
+    h,
+    10,
+    C_BORDER
+  );
+}
+
+
+// ======================================================
+// BOTON
+// ======================================================
+
+void dibujarBoton(
+  int x,
+  int y,
+  int w,
+  int h,
+  uint16_t fondo,
+  const char *texto,
+  uint16_t textoColor
+) {
+
+  gfx->fillRoundRect(
+    x,
+    y,
+    w,
+    h,
+    9,
+    fondo
+  );
+
+
+  gfx->drawRoundRect(
+    x,
+    y,
+    w,
+    h,
+    9,
+    C_BORDER
+  );
+
+
+  gfx->setTextColor(
+    textoColor
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  int longitud =
+    strlen(
+      texto
+    );
+
+
+  int anchoTexto =
+    longitud *
+    12;
+
+
+  int tx =
+
+    x +
+
+    (
+      w -
+      anchoTexto
+    )
+
+    /
+    2;
+
+
+  int ty =
+
+    y +
+
+    (
+      h -
+      16
+    )
+
+    /
+    2;
+
+
+  if (
+    tx <
+    x + 5
+  ) {
+
+    tx =
+      x + 5;
+  }
+
+
+  gfx->setCursor(
+    tx,
+    ty
+  );
+
+
+  gfx->print(
+    texto
+  );
+}
+
+
+// ======================================================
+// HEADER
+// ======================================================
+
+void dibujarHeader() {
+
+  gfx->fillRect(
+    0,
+    0,
+    480,
+    43,
+    C_WHITE
+  );
+
+
+  gfx->fillRect(
+    0,
+    40,
+    480,
+    3,
+    colorPrincipal
+  );
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setTextSize(
+    1
+  );
+
+
+  gfx->setCursor(
+    10,
+    10
+  );
+
+
+  gfx->print(
+    "ALERTA TEMPRANA - Region: Piura (Paita)"
+  );
+
+
+  gfx->setTextColor(
+    colorEstadoAgua()
+  );
+
+
+  gfx->setCursor(
+    10,
+    25
+  );
+
+
+  gfx->print(
+    "Estado: "
+  );
+
+
+  gfx->print(
+    textoEstadoAgua()
+  );
+
+
+  gfx->setTextColor(
+    C_MUTED
+  );
+
+
+  gfx->setCursor(
+    382,
+    25
+  );
+
+
+  gfx->print(
+
+    lecturasActivas
+      ?
+      "SENSORES ON"
+      :
+      "PAUSADO"
+  );
+}
+
+
+// ======================================================
+// VOLVER
+// ======================================================
+
+void dibujarVolver() {
+
+  dibujarBoton(
+    370,
+    48,
+    98,
+    36,
+    colorPrincipalClaro,
+    "< VOLVER",
+    C_TEXT
+  );
+}
+
+
+// ======================================================
+// DASHBOARD PRINCIPAL
+// ======================================================
+
+void dibujarPrincipal() {
+
+  paginaActual =
+    PAG_PRINCIPAL;
+
+
+  gfx->fillScreen(
+    C_WHITE
+  );
+
+
+  dibujarHeader();
+
+
+  // ULTRASONICO
+
+  dibujarTarjeta(
+    12,
+    54,
+    220,
+    92
+  );
+
+
+  gfx->setTextColor(
+    C_MUTED
+  );
+
+
+  gfx->setTextSize(
+    1
+  );
+
+
+  gfx->setCursor(
+    24,
+    65
+  );
+
+
+  gfx->print(
+    "SENSOR ULTRASONICO"
+  );
+
+
+  // LLUVIA
+
+  dibujarTarjeta(
+    248,
+    54,
+    220,
+    92
+  );
+
+
+  gfx->setCursor(
+    260,
+    65
+  );
+
+
+  gfx->print(
+    "SENSOR DE LLUVIA"
+  );
+
+
+  // ALERTA
+
+  dibujarTarjeta(
+    12,
+    157,
+    456,
+    78
+  );
+
+
+  gfx->setCursor(
+    24,
+    168
+  );
+
+
+  gfx->print(
+    "SISTEMA DE ALERTA"
+  );
+
+
+  // PANEL
+
+  dibujarBoton(
+    12,
+    250,
+    456,
+    56,
+    colorPrincipal,
+    "PANEL DE CONTROL",
+    C_WHITE
+  );
+}
+
+
+// ======================================================
+// ACTUALIZAR PRINCIPAL
+// ======================================================
+
+void actualizarPrincipal() {
+
+  if (
+    paginaActual !=
+    PAG_PRINCIPAL
+  ) {
+
+    return;
+  }
+
+
+  dibujarHeader();
+
+
+  // ===================================================
+  // ULTRASONICO
+  // ===================================================
+
+  gfx->fillRect(
+    22,
+    80,
+    200,
+    57,
+    C_PANEL
+  );
+
+
+  if (
+    !lecturasActivas
+  ) {
+
+    gfx->setTextColor(
+      C_ORANGE
+    );
+
+
+    gfx->setTextSize(
+      2
+    );
+
+
+    gfx->setCursor(
+      70,
+      101
+    );
+
+
+    gfx->print(
+      "PAUSADO"
+    );
+  }
+
+  else if (
+    distanciaActual < 0
+  ) {
+
+    gfx->setTextColor(
+      C_RED
+    );
+
+
+    gfx->setTextSize(
+      2
+    );
+
+
+    gfx->setCursor(
+      72,
+      101
+    );
+
+
+    gfx->print(
+      "SIN ECO"
+    );
+  }
+
+  else {
+
+    gfx->setTextColor(
+      colorPrincipal
+    );
+
+
+    gfx->setTextSize(
+      4
+    );
+
+
+    gfx->setCursor(
+      39,
+      83
+    );
+
+
+    gfx->print(
+      distanciaActual,
+      1
+    );
+
+
+    gfx->setTextSize(
+      2
+    );
+
+
+    gfx->print(
+      " cm"
+    );
+
+
+    gfx->setTextColor(
+      colorEstadoAgua()
+    );
+
+
+    gfx->setTextSize(
+      1
+    );
+
+
+    gfx->setCursor(
+      43,
+      123
+    );
+
+
+    gfx->print(
+      textoEstadoAgua()
+    );
+
+
+    gfx->setTextColor(
+      C_MUTED
+    );
+
+
+    gfx->setCursor(
+      145,
+      123
+    );
+
+
+    gfx->print(
+      "Agua:"
+    );
+
+
+    gfx->print(
+      alturaAgua,
+      1
+    );
+
+
+    gfx->print(
+      "cm"
+    );
+  }
+
+
+  // ===================================================
+  // LLUVIA
+  // ===================================================
+
+  gfx->fillRect(
+    258,
+    80,
+    200,
+    57,
+    C_PANEL
+  );
+
+
+  gfx->setTextColor(
+    colorEstadoLluvia()
+  );
+
+
+  gfx->setTextSize(
+    4
+  );
+
+
+  gfx->setCursor(
+    270,
+    83
+  );
+
+
+  gfx->print(
+    lluviaPorcentaje,
+    0
+  );
+
+
+  gfx->print(
+    "%"
+  );
+
+
+  gfx->setTextSize(
+    1
+  );
+
+
+  gfx->setCursor(
+    355,
+    90
+  );
+
+
+  gfx->print(
+    textoLluvia()
+  );
+
+
+  gfx->setTextColor(
+    C_MUTED
+  );
+
+
+  gfx->setCursor(
+    355,
+    106
+  );
+
+
+  gfx->print(
+
+    lluviaDigitalDetectada
+      ?
+      "DO: LLUVIA"
+      :
+      "DO: SECO"
+  );
+
+
+  gfx->setCursor(
+    355,
+    121
+  );
+
+
+  gfx->print(
+    "RAW "
+  );
+
+
+  gfx->print(
+    lluviaRaw
+  );
+
+
+  // ===================================================
+  // ALERTA
+  // ===================================================
+
+  gfx->fillRect(
+    22,
+    185,
+    436,
+    40,
+    C_PANEL
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setTextColor(
+    colorEstadoAgua()
+  );
+
+
+  gfx->setCursor(
+    30,
+    197
+  );
+
+
+  gfx->print(
+    textoEstadoAgua()
+  );
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setCursor(
+    180,
+    197
+  );
+
+
+  gfx->print(
+    "Buzzer:"
+  );
+
+
+  gfx->setTextColor(
+
+    buzzerActivo
+      ?
+      C_RED
+      :
+      C_GREEN
+  );
+
+
+  gfx->setCursor(
+    270,
+    197
+  );
+
+
+  gfx->print(
+
+    buzzerActivo
+      ?
+      "SONANDO"
+      :
+      "ESPERA"
+  );
+
+
+  gfx->setTextColor(
+    C_MUTED
+  );
+
+
+  gfx->setTextSize(
+    1
+  );
+
+
+  gfx->setCursor(
+    405,
+    202
+  );
+
+
+  gfx->print(
+
+    buzzerAutomatico
+      ?
+      "AUTO"
+      :
+      "MAN"
+  );
+}
+
+
+// ======================================================
+// MENU CONTROL
+// ======================================================
+
+void dibujarMenuControl() {
+
+  paginaActual =
+    PAG_MENU;
+
+
+  gfx->fillScreen(
+    C_WHITE
+  );
+
+
+  dibujarHeader();
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setCursor(
+    18,
+    58
+  );
+
+
+  gfx->print(
+    "Panel de control"
+  );
+
+
+  dibujarVolver();
+
+
+  dibujarBoton(
+    18,
+    100,
+    210,
+    72,
+    colorPrincipalClaro,
+    "PERSONALIZAR",
+    C_TEXT
+  );
+
+
+  dibujarBoton(
+    252,
+    100,
+    210,
+    72,
+    colorPrincipalClaro,
+    "ULTRASONICO",
+    C_TEXT
+  );
+
+
+  dibujarBoton(
+    18,
+    195,
+    210,
+    72,
+    colorPrincipalClaro,
+    "LLUVIA",
+    C_TEXT
+  );
+
+
+  dibujarBoton(
+    252,
+    195,
+    210,
+    72,
+    colorPrincipalClaro,
+    "BUZZER",
+    C_TEXT
+  );
+}
+
+
+// ======================================================
+// PERSONALIZAR
+// ======================================================
+
+void dibujarPersonalizar() {
+
+  paginaActual =
+    PAG_PERSONALIZAR;
+
+
+  gfx->fillScreen(
+    C_WHITE
+  );
+
+
+  dibujarHeader();
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setCursor(
+    18,
+    58
+  );
+
+
+  gfx->print(
+    "Personalizar"
+  );
+
+
+  dibujarVolver();
+
+
+  gfx->setTextColor(
+    C_MUTED
+  );
+
+
+  gfx->setTextSize(
+    1
+  );
+
+
+  gfx->setCursor(
+    20,
+    90
+  );
+
+
+  gfx->print(
+    "Color principal del dashboard"
+  );
+
+
+  dibujarBoton(
+    18,
+    108,
+    210,
+    52,
+    RGB565C(52,132,208),
+    "AZUL",
+    C_WHITE
+  );
+
+
+  dibujarBoton(
+    252,
+    108,
+    210,
+    52,
+    RGB565C(48,169,219),
+    "CELESTE",
+    C_WHITE
+  );
+
+
+  dibujarBoton(
+    18,
+    176,
+    210,
+    52,
+    RGB565C(39,166,154),
+    "TURQUESA",
+    C_WHITE
+  );
+
+
+  dibujarBoton(
+    252,
+    176,
+    210,
+    52,
+    RGB565C(92,126,156),
+    "AZUL GRIS",
+    C_WHITE
+  );
+
+
+  dibujarBoton(
+    18,
+    248,
+    444,
+    52,
+
+    lecturasActivas
+      ?
+      C_GREEN
+      :
+      C_ORANGE,
+
+    lecturasActivas
+      ?
+      "LECTURAS: ENCENDIDAS"
+      :
+      "LECTURAS: APAGADAS",
+
+    C_WHITE
+  );
+}
+
+
+// ======================================================
+// GRAFICA ULTRASONICO
+// ======================================================
+
+void dibujarGraficaUltrasonico() {
+
+  int gx = 24;
+  int gy = 145;
+
+  int gw = 432;
+  int gh = 100;
+
+
+  gfx->fillRoundRect(
+    gx,
+    gy,
+    gw,
+    gh,
+    8,
+    C_PANEL
+  );
+
+
+  gfx->drawRoundRect(
+    gx,
+    gy,
+    gw,
+    gh,
+    8,
+    C_BORDER
+  );
+
+
+  for (
+    int n = 1;
+    n < 4;
+    n++
+  ) {
+
+    int lineaY =
+
+      gy +
+
+      (
+        gh *
+        n
+      )
+
+      /
+      4;
+
+
+    gfx->drawFastHLine(
+      gx + 8,
+      lineaY,
+      gw - 16,
+      C_BORDER
+    );
+  }
+
+
+  if (
+    historialCantidad <
+    2
+  ) {
+
+    return;
+  }
+
+
+  float minimo =
+    9999;
+
+
+  float maximo =
+    0;
+
+
+  for (
+    int i = 0;
+    i < historialCantidad;
+    i++
+  ) {
+
+    int indice =
+      obtenerIndiceHistorial(
+        i
+      );
+
+
+    float valor =
+      historialDistancia[
+        indice
+      ];
+
+
+    if (
+      valor > 0
+    ) {
+
+      if (
+        valor <
+        minimo
+      ) {
+
+        minimo =
+          valor;
+      }
+
+
+      if (
+        valor >
+        maximo
+      ) {
+
+        maximo =
+          valor;
+      }
+    }
+  }
+
+
+  if (
+    minimo == 9999
+  ) {
+
+    return;
+  }
+
+
+  if (
+    maximo - minimo <
+    1
+  ) {
+
+    maximo =
+      minimo + 1;
+  }
+
+
+  int anteriorX =
+    -1;
+
+
+  int anteriorY =
+    -1;
+
+
+  int divisor =
+
+    historialCantidad > 1
+
+    ?
+
+    historialCantidad - 1
+
+    :
+
+    1;
+
+
+  for (
+    int i = 0;
+    i < historialCantidad;
+    i++
+  ) {
+
+    int indice =
+      obtenerIndiceHistorial(
+        i
+      );
+
+
+    float valor =
+      historialDistancia[
+        indice
+      ];
+
+
+    if (
+      valor <= 0
+    ) {
+
+      anteriorX =
+        -1;
+
+      continue;
+    }
+
+
+    int x =
+
+      gx +
+      8 +
+
+      (
+        (gw - 16) *
+        i
+      )
+
+      /
+      divisor;
+
+
+    int y =
+
+      gy +
+      gh -
+      8 -
+
+      (int)(
+
+        (
+          valor -
+          minimo
+        )
+
+        *
+
+        (
+          gh -
+          16
+        )
+
+        /
+
+        (
+          maximo -
+          minimo
+        )
+
+      );
+
+
+    if (
+      anteriorX >= 0
+    ) {
+
+      gfx->drawLine(
+        anteriorX,
+        anteriorY,
+        x,
+        y,
+        colorPrincipal
+      );
+    }
+
+
+    anteriorX =
+      x;
+
+
+    anteriorY =
+      y;
+  }
+}
+
+
+// ======================================================
+// PAGINA ULTRASONICO
+// ======================================================
+
+void dibujarUltrasonico() {
+
+  paginaActual =
+    PAG_ULTRASONICO;
+
+
+  gfx->fillScreen(
+    C_WHITE
+  );
+
+
+  dibujarHeader();
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setCursor(
+    18,
+    58
+  );
+
+
+  gfx->print(
+    "Sensor ultrasonico"
+  );
+
+
+  dibujarVolver();
+
+
+  dibujarTarjeta(
+    20,
+    92,
+    440,
+    43
+  );
+
+
+  dibujarGraficaUltrasonico();
+
+
+  gfx->setTextColor(
+    C_MUTED
+  );
+
+
+  gfx->setTextSize(
+    1
+  );
+
+
+  gfx->setCursor(
+    28,
+    262
+  );
+
+
+  gfx->print(
+    "Referencia suelo: 11.0 cm"
+  );
+
+
+  gfx->setCursor(
+    285,
+    262
+  );
+
+
+  gfx->print(
+    "Historial reciente"
+  );
+}
+
+
+// ======================================================
+// ACTUALIZAR ULTRASONICO
+// ======================================================
+
+void actualizarUltrasonicoUI() {
+
+  if (
+    paginaActual !=
+    PAG_ULTRASONICO
+  ) {
+
+    return;
+  }
+
+
+  gfx->fillRect(
+    30,
+    102,
+    420,
+    23,
+    C_PANEL
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setTextColor(
+    colorPrincipal
+  );
+
+
+  gfx->setCursor(
+    32,
+    106
+  );
+
+
+  gfx->print(
+    "Actual:"
+  );
+
+
+  if (
+    distanciaActual > 0
+  ) {
+
+    gfx->print(
+      distanciaActual,
+      1
+    );
+
+
+    gfx->print(
+      "cm"
+    );
+  }
+
+  else {
+
+    gfx->print(
+      "--"
+    );
+  }
+
+
+  gfx->setTextColor(
+    colorEstadoAgua()
+  );
+
+
+  gfx->setCursor(
+    190,
+    106
+  );
+
+
+  gfx->print(
+    textoEstadoAgua()
+  );
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setCursor(
+    335,
+    106
+  );
+
+
+  gfx->print(
+    "H:"
+  );
+
+
+  gfx->print(
+    alturaAgua,
+    1
+  );
+
+
+  gfx->print(
+    "cm"
+  );
+
+
+  dibujarGraficaUltrasonico();
+}
+
+
+// ======================================================
+// GRAFICA LLUVIA
+// ======================================================
+
+void dibujarGraficaLluvia() {
+
+  int gx = 24;
+
+  int gy = 145;
+
+  int gw = 432;
+
+  int gh = 85;
+
+
+  gfx->fillRoundRect(
+    gx,
+    gy,
+    gw,
+    gh,
+    8,
+    C_PANEL
+  );
+
+
+  gfx->drawRoundRect(
+    gx,
+    gy,
+    gw,
+    gh,
+    8,
+    C_BORDER
+  );
+
+
+  for (
+    int n = 1;
+    n < 4;
+    n++
+  ) {
+
+    int lineaY =
+
+      gy +
+
+      (
+        gh *
+        n
+      )
+
+      /
+      4;
+
+
+    gfx->drawFastHLine(
+      gx + 8,
+      lineaY,
+      gw - 16,
+      C_BORDER
+    );
+  }
+
+
+  if (
+    historialCantidad <
+    2
+  ) {
+
+    return;
+  }
+
+
+  int anteriorX =
+    -1;
+
+
+  int anteriorY =
+    -1;
+
+
+  int divisor =
+
+    historialCantidad > 1
+
+    ?
+
+    historialCantidad - 1
+
+    :
+
+    1;
+
+
+  for (
+    int i = 0;
+    i < historialCantidad;
+    i++
+  ) {
+
+    int indice =
+      obtenerIndiceHistorial(
+        i
+      );
+
+
+    float valor =
+      historialLluvia[
+        indice
+      ];
+
+
+    int x =
+
+      gx +
+      8 +
+
+      (
+        (gw - 16) *
+        i
+      )
+
+      /
+      divisor;
+
+
+    int y =
+
+      gy +
+      gh -
+      8 -
+
+      (int)(
+
+        valor *
+
+        (
+          gh -
+          16
+        )
+
+        /
+
+        100.0
+
+      );
+
+
+    if (
+      anteriorX >= 0
+    ) {
+
+      gfx->drawLine(
+        anteriorX,
+        anteriorY,
+        x,
+        y,
+        colorPrincipal
+      );
+    }
+
+
+    anteriorX =
+      x;
+
+
+    anteriorY =
+      y;
+  }
+}
+
+
+// ======================================================
+// PAGINA LLUVIA
+// ======================================================
+
+void dibujarLluvia() {
+
+  paginaActual =
+    PAG_LLUVIA;
+
+
+  gfx->fillScreen(
+    C_WHITE
+  );
+
+
+  dibujarHeader();
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setCursor(
+    18,
+    58
+  );
+
+
+  gfx->print(
+    "Sensor de lluvia ARD-RDS"
+  );
+
+
+  dibujarVolver();
+
+
+  dibujarTarjeta(
+    20,
+    92,
+    440,
+    43
+  );
+
+
+  dibujarGraficaLluvia();
+
+
+  dibujarBoton(
+    20,
+    247,
+    210,
+    48,
+    colorPrincipalClaro,
+    "MARCAR SECO",
+    C_TEXT
+  );
+
+
+  dibujarBoton(
+    250,
+    247,
+    210,
+    48,
+    colorPrincipal,
+    "MARCAR MOJADO",
+    C_WHITE
+  );
+}
+
+
+// ======================================================
+// ACTUALIZAR LLUVIA
+// ======================================================
+
+void actualizarLluviaUI() {
+
+  if (
+    paginaActual !=
+    PAG_LLUVIA
+  ) {
+
+    return;
+  }
+
+
+  gfx->fillRect(
+    30,
+    102,
+    420,
+    23,
+    C_PANEL
+  );
+
+
+  gfx->setTextColor(
+    colorEstadoLluvia()
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setCursor(
+    35,
+    106
+  );
+
+
+  gfx->print(
+    lluviaPorcentaje,
+    0
+  );
+
+
+  gfx->print(
+    "% "
+  );
+
+
+  gfx->print(
+    textoLluvia()
+  );
+
+
+  gfx->setTextColor(
+    C_MUTED
+  );
+
+
+  gfx->setCursor(
+    210,
+    106
+  );
+
+
+  gfx->print(
+
+    lluviaDigitalDetectada
+      ?
+      "DO:DETECTA"
+      :
+      "DO:SECO"
+  );
+
+
+  gfx->setCursor(
+    350,
+    106
+  );
+
+
+  gfx->print(
+    "RAW:"
+  );
+
+
+  gfx->print(
+    lluviaRaw
+  );
+
+
+  dibujarGraficaLluvia();
+}
+
+
+// ======================================================
+// PAGINA BUZZER
+// ======================================================
+
+void dibujarBuzzer() {
+
+  paginaActual =
+    PAG_BUZZER;
+
+
+  gfx->fillScreen(
+    C_WHITE
+  );
+
+
+  dibujarHeader();
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setCursor(
+    18,
+    58
+  );
+
+
+  gfx->print(
+    "Control del buzzer"
+  );
+
+
+  dibujarVolver();
+
+
+  dibujarTarjeta(
+    20,
+    92,
+    440,
+    58
+  );
+
+
+  dibujarBoton(
+    20,
+    170,
+    210,
+    58,
+
+    buzzerAutomatico
+      ?
+      colorPrincipal
+      :
+      colorPrincipalClaro,
+
+    buzzerAutomatico
+      ?
+      "AUTO: ON"
+      :
+      "AUTO: OFF",
+
+    buzzerAutomatico
+      ?
+      C_WHITE
+      :
+      C_TEXT
+  );
+
+
+  dibujarBoton(
+    250,
+    170,
+    210,
+    58,
+    C_ORANGE,
+    "PROBAR BUZZER",
+    C_WHITE
+  );
+
+
+  dibujarBoton(
+    20,
+    245,
+    440,
+    50,
+    colorPrincipalClaro,
+    "SILENCIAR ALERTA",
+    C_TEXT
+  );
+}
+
+
+// ======================================================
+// ACTUALIZAR BUZZER
+// ======================================================
+
+void actualizarBuzzerUI() {
+
+  if (
+    paginaActual !=
+    PAG_BUZZER
+  ) {
+
+    return;
+  }
+
+
+  gfx->fillRect(
+    30,
+    102,
+    420,
+    38,
+    C_PANEL
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setTextColor(
+
+    buzzerActivo
+      ?
+      C_RED
+      :
+      C_GREEN
+  );
+
+
+  gfx->setCursor(
+    35,
+    112
+  );
+
+
+  gfx->print(
+
+    buzzerActivo
+      ?
+      "BUZZER SONANDO"
+      :
+      "BUZZER EN ESPERA"
+  );
+
+
+  gfx->setTextSize(
+    1
+  );
+
+
+  gfx->setTextColor(
+    colorEstadoAgua()
+  );
+
+
+  gfx->setCursor(
+    280,
+    116
+  );
+
+
+  gfx->print(
+    textoEstadoAgua()
+  );
+}
+
+
+// ======================================================
+// ACTUALIZAR SENSORES
+// ======================================================
+
+void actualizarSensores() {
+
+  if (
+    !lecturasActivas
+  ) {
+
+    actualizarBuzzer();
+
+    return;
+  }
+
+
+  // ===================================================
+  // ULTRASONICO
+  // ===================================================
+
+  distanciaActual =
+    medirUltrasonico();
+
+
+  actualizarEstadoAgua();
+
+
+  // ===================================================
+  // ARD-RDS
+  // ===================================================
+  //
+  // IMPORTANTE:
+  //
+  // Primero leemos AO.
+  //
+  // Luego DO.
+  //
+  // Y RECIEN después calculamos el porcentaje.
+  //
+  // Así calcularPorcentajeLluvia() ya sabe
+  // si el sensor está detectando lluvia.
+  // ===================================================
+
+  lluviaRaw =
+    medirLluviaAnalogica();
+
+
+  medirLluviaDigital();
+
+
+  lluviaPorcentaje =
+    calcularPorcentajeLluvia(
+      lluviaRaw
+    );
+
+
+  // ===================================================
+  // MIN MAX ULTRASONICO
+  // ===================================================
+
+  if (
+    distanciaActual > 0
+  ) {
+
+    if (
+      distanciaActual <
+      distanciaMinima
+    ) {
+
+      distanciaMinima =
+        distanciaActual;
+    }
+
+
+    if (
+      distanciaActual >
+      distanciaMaxima
+    ) {
+
+      distanciaMaxima =
+        distanciaActual;
+    }
+  }
+
+
+  // ===================================================
+  // MIN MAX LLUVIA
+  // ===================================================
+
+  if (
+    lluviaPorcentaje <
+    lluviaMinima
+  ) {
+
+    lluviaMinima =
+      lluviaPorcentaje;
+  }
+
+
+  if (
+    lluviaPorcentaje >
+    lluviaMaxima
+  ) {
+
+    lluviaMaxima =
+      lluviaPorcentaje;
+  }
+
+
+  // ===================================================
+  // BUZZER
+  // ===================================================
+
+  actualizarBuzzer();
+
+
+  // ===================================================
+  // SERIAL
+  // ===================================================
+
+  Serial.print(
+    "DISTANCIA="
+  );
+
+
+  if (
+    distanciaActual > 0
+  ) {
+
+    Serial.print(
+      distanciaActual,
+      2
+    );
+
+
+    Serial.print(
+      "cm"
+    );
+  }
+
+  else {
+
+    Serial.print(
+      "SIN ECO"
+    );
+  }
+
+
+  Serial.print(
+    " | AGUA="
+  );
+
+
+  Serial.print(
+    alturaAgua,
+    2
+  );
+
+
+  Serial.print(
+    "cm | ESTADO="
+  );
+
+
+  Serial.print(
+    textoEstadoAgua()
+  );
+
+
+  Serial.print(
+    " | LLUVIA RAW="
+  );
+
+
+  Serial.print(
+    lluviaRaw
+  );
+
+
+  Serial.print(
+    " | BASE SECA="
+  );
+
+
+  Serial.print(
+    lluviaSecoAuto,
+    0
+  );
+
+
+  Serial.print(
+    " | LLUVIA="
+  );
+
+
+  Serial.print(
+    lluviaPorcentaje,
+    1
+  );
+
+
+  Serial.print(
+    "% | DO="
+  );
+
+
+  Serial.print(
+    lluviaDigitalRaw
+  );
+
+
+  Serial.print(
+    " | DETECTADA="
+  );
+
+
+  Serial.print(
+
+    lluviaDigitalDetectada
+      ?
+      "SI"
+      :
+      "NO"
+  );
+
+
+  Serial.print(
+    " | BUZZER="
+  );
+
+
+  Serial.println(
+
+    buzzerActivo
+      ?
+      "ON"
+      :
+      "OFF"
+  );
+}
+
+
+// ======================================================
+// TOUCH UI
+// ======================================================
+
+void procesarTouchUI() {
+
+  int x;
+
+  int y;
+
+
+  if (
+    !leerTouch(
+      x,
+      y
+    )
+  ) {
+
+    return;
+  }
+
+
+  // ===================================================
+  // PRINCIPAL
+  // ===================================================
+
+  if (
+    paginaActual ==
+    PAG_PRINCIPAL
+  ) {
+
+    if (
+
+      x >= 12 &&
+      x <= 468 &&
+
+      y >= 245 &&
+      y <= 315
+
+    ) {
+
+      dibujarMenuControl();
+    }
+  }
+
+
+  // ===================================================
+  // MENU
+  // ===================================================
+
+  else if (
+    paginaActual ==
+    PAG_MENU
+  ) {
+
+    if (
+
+      x >= 370 &&
+
+      y >= 45 &&
+      y <= 88
+
+    ) {
+
+      dibujarPrincipal();
+
+      actualizarPrincipal();
+    }
+
+
+    else if (
+
+      x >= 18 &&
+      x <= 228 &&
+
+      y >= 100 &&
+      y <= 172
+
+    ) {
+
+      dibujarPersonalizar();
+    }
+
+
+    else if (
+
+      x >= 252 &&
+      x <= 462 &&
+
+      y >= 100 &&
+      y <= 172
+
+    ) {
+
+      dibujarUltrasonico();
+
+      actualizarUltrasonicoUI();
+    }
+
+
+    else if (
+
+      x >= 18 &&
+      x <= 228 &&
+
+      y >= 195 &&
+      y <= 267
+
+    ) {
+
+      dibujarLluvia();
+
+      actualizarLluviaUI();
+    }
+
+
+    else if (
+
+      x >= 252 &&
+      x <= 462 &&
+
+      y >= 195 &&
+      y <= 267
+
+    ) {
+
+      dibujarBuzzer();
+
+      actualizarBuzzerUI();
+    }
+  }
+
+
+  // ===================================================
+  // PERSONALIZAR
+  // ===================================================
+
+  else if (
+    paginaActual ==
+    PAG_PERSONALIZAR
+  ) {
+
+    if (
+
+      x >= 370 &&
+
+      y >= 45 &&
+      y <= 88
+
+    ) {
+
+      dibujarMenuControl();
+    }
+
+
+    else if (
+
+      x >= 18 &&
+      x <= 228 &&
+
+      y >= 108 &&
+      y <= 160
+
+    ) {
+
+      aplicarTema(0);
+
+      dibujarPersonalizar();
+    }
+
+
+    else if (
+
+      x >= 252 &&
+      x <= 462 &&
+
+      y >= 108 &&
+      y <= 160
+
+    ) {
+
+      aplicarTema(1);
+
+      dibujarPersonalizar();
+    }
+
+
+    else if (
+
+      x >= 18 &&
+      x <= 228 &&
+
+      y >= 176 &&
+      y <= 228
+
+    ) {
+
+      aplicarTema(2);
+
+      dibujarPersonalizar();
+    }
+
+
+    else if (
+
+      x >= 252 &&
+      x <= 462 &&
+
+      y >= 176 &&
+      y <= 228
+
+    ) {
+
+      aplicarTema(3);
+
+      dibujarPersonalizar();
+    }
+
+
+    else if (
+
+      x >= 18 &&
+      x <= 462 &&
+
+      y >= 248 &&
+      y <= 305
+
+    ) {
+
+      lecturasActivas =
+        !lecturasActivas;
+
+
+      if (
+        !lecturasActivas
+      ) {
+
+        establecerBuzzer(
+          false
+        );
+      }
+
+
+      dibujarPersonalizar();
+    }
+  }
+
+
+  // ===================================================
+  // ULTRASONICO
+  // ===================================================
+
+  else if (
+    paginaActual ==
+    PAG_ULTRASONICO
+  ) {
+
+    if (
+
+      x >= 370 &&
+
+      y >= 45 &&
+      y <= 88
+
+    ) {
+
+      dibujarMenuControl();
+    }
+  }
+
+
+  // ===================================================
+  // LLUVIA
+  // ===================================================
+
+  else if (
+    paginaActual ==
+    PAG_LLUVIA
+  ) {
+
+    // VOLVER
+
+    if (
+
+      x >= 370 &&
+
+      y >= 45 &&
+      y <= 88
+
+    ) {
+
+      dibujarMenuControl();
+    }
+
+
+    // =================================================
+    // MARCAR SECO
+    // =================================================
+
+    else if (
+
+      x >= 20 &&
+      x <= 230 &&
+
+      y >= 247 &&
+      y <= 300
+
+    ) {
+
+      lluviaSeco =
+        lluviaRaw;
+
+
+      lluviaSecoAuto =
+        lluviaRaw;
+
+
+      guardarCalibracionLluvia();
+
+
+      lluviaPorcentajeFiltrado =
+        0;
+
+
+      dibujarLluvia();
+
+      actualizarLluviaUI();
+    }
+
+
+    // =================================================
+    // MARCAR MOJADO
+    // =================================================
+
+    else if (
+
+      x >= 250 &&
+      x <= 460 &&
+
+      y >= 247 &&
+      y <= 300
+
+    ) {
+
+      lluviaMojado =
+        lluviaRaw;
+
+
+      guardarCalibracionLluvia();
+
+
+      lluviaPorcentajeFiltrado =
+        100;
+
+
+      dibujarLluvia();
+
+      actualizarLluviaUI();
+    }
+  }
+
+
+  // ===================================================
+  // BUZZER
+  // ===================================================
+
+  else if (
+    paginaActual ==
+    PAG_BUZZER
+  ) {
+
+    if (
+
+      x >= 370 &&
+
+      y >= 45 &&
+      y <= 88
+
+    ) {
+
+      dibujarMenuControl();
+    }
+
+
+    // AUTO
+
+    else if (
+
+      x >= 20 &&
+      x <= 230 &&
+
+      y >= 170 &&
+      y <= 228
+
+    ) {
+
+      buzzerAutomatico =
+        !buzzerAutomatico;
+
+
+      actualizarBuzzer();
+
+
+      dibujarBuzzer();
+
+      actualizarBuzzerUI();
+    }
+
+
+    // PRUEBA
+
+    else if (
+
+      x >= 250 &&
+      x <= 460 &&
+
+      y >= 170 &&
+      y <= 228
+
+    ) {
+
+      buzzerPruebaHasta =
+
+        millis() +
+        1500;
+
+
+      establecerBuzzer(
+        true
+      );
+
+
+      actualizarBuzzerUI();
+    }
+
+
+    // SILENCIAR
+
+    else if (
+
+      x >= 20 &&
+      x <= 460 &&
+
+      y >= 245 &&
+      y <= 305
+
+    ) {
+
+      buzzerSilenciado =
+        true;
+
+
+      establecerBuzzer(
+        false
+      );
+
+
+      actualizarBuzzerUI();
+    }
+  }
+
+
+  while (
+    touch.touched()
+  ) {
+
+    delay(10);
+  }
+}
+
+
+// ======================================================
+// ACTUALIZAR INTERFAZ
+// ======================================================
+
+void actualizarInterfazActual() {
+
+  if (
+    paginaActual ==
+    PAG_PRINCIPAL
+  ) {
+
+    actualizarPrincipal();
+  }
+
+
+  else if (
+    paginaActual ==
+    PAG_ULTRASONICO
+  ) {
+
+    actualizarUltrasonicoUI();
+  }
+
+
+  else if (
+    paginaActual ==
+    PAG_LLUVIA
+  ) {
+
+    actualizarLluviaUI();
+  }
+
+
+  else if (
+    paginaActual ==
+    PAG_BUZZER
+  ) {
+
+    actualizarBuzzerUI();
+  }
+}
+
+
+// ======================================================
+// TEST TFT
+// ======================================================
+
+void testPantalla() {
+
+  gfx->fillScreen(
+    C_WHITE
+  );
+
+
+  gfx->fillRect(
+    0,
+    0,
+    480,
+    60,
+    colorPrincipal
+  );
+
+
+  gfx->setTextColor(
+    C_WHITE
+  );
+
+
+  gfx->setTextSize(
+    3
+  );
+
+
+  gfx->setCursor(
+    125,
+    18
+  );
+
+
+  gfx->print(
+    "ST7796S OK"
+  );
+
+
+  gfx->setTextColor(
+    C_TEXT
+  );
+
+
+  gfx->setTextSize(
+    2
+  );
+
+
+  gfx->setCursor(
+    175,
+    130
+  );
+
+
+  gfx->print(
+    "480 x 320"
+  );
+
+
+  gfx->setCursor(
+    120,
+    175
+  );
+
+
+  gfx->print(
+    "ALERTA TEMPRANA"
+  );
+
+
+  delay(
+    1000
+  );
+}
+
+
+// ======================================================
+// SETUP
+// ======================================================
+
+void setup() {
+
+  Serial.begin(
+    115200
+  );
+
+
+  delay(
+    500
+  );
+
+
+  cargarColoresBase();
+
+  aplicarTema(0);
+
+
+  Serial.println();
+  Serial.println(
+    "=========================================="
+  );
+
+
+  Serial.println(
+    "ALERTA TEMPRANA - Region: Piura (Paita)"
+  );
+
+
+  Serial.println(
+    "=========================================="
+  );
+
+
+  // ===================================================
+  // CS
+  // ===================================================
+
+  pinMode(
+    TFT_CS,
+    OUTPUT
+  );
+
+
+  pinMode(
+    TOUCH_CS,
+    OUTPUT
+  );
+
+
+  pinMode(
+    SD_CS,
+    OUTPUT
+  );
+
+
+  digitalWrite(
+    TFT_CS,
+    HIGH
+  );
+
+
+  digitalWrite(
+    TOUCH_CS,
+    HIGH
+  );
+
+
+  digitalWrite(
+    SD_CS,
+    HIGH
+  );
+
+
+  // ===================================================
+  // HC-SR04
+  // ===================================================
+
+  pinMode(
+    TRIG_PIN,
+    OUTPUT
+  );
+
+
+  pinMode(
+    ECHO_PIN,
+    INPUT
+  );
+
+
+  digitalWrite(
+    TRIG_PIN,
+    LOW
+  );
+
+
+  // ===================================================
+  // ARD-RDS
+  // ===================================================
+
+  pinMode(
+    RAIN_AO_PIN,
+    INPUT
+  );
+
+
+  pinMode(
+    RAIN_DO_PIN,
+    INPUT
+  );
+
+
+  analogReadResolution(
+    12
+  );
+
+
+  // ===================================================
+  // BUZZER
+  // ===================================================
+
+  pinMode(
+    BUZZER_PIN,
+    OUTPUT
+  );
+
+
+  establecerBuzzer(
+    false
+  );
+
+
+  // ===================================================
+  // TFT
+  // ===================================================
+
+  Serial.println(
+    "Iniciando ST7796S..."
+  );
+
+
+  bool pantallaOK =
+    gfx->begin(
+      27000000
+    );
+
+
+  if (
+    !pantallaOK
+  ) {
+
+    Serial.println(
+      "ERROR iniciando TFT"
+    );
+  }
+
+
+  Serial.print(
+    "Resolucion TFT: "
+  );
+
+
+  Serial.print(
+    gfx->width()
+  );
+
+
+  Serial.print(
+    "x"
+  );
+
+
+  Serial.println(
+    gfx->height()
+  );
+
+
+  testPantalla();
+
+
+  // ===================================================
+  // TOUCH
+  // ===================================================
+
+  SPI.begin(
+    TFT_SCK,
+    TFT_MISO,
+    TFT_MOSI
+  );
+
+
+  touch.begin(
+    SPI
+  );
+
+
+  touch.setRotation(
+    1
+  );
+
+
+  if (
+    !cargarTouch()
+  ) {
+
+    Serial.println(
+      "Calibre los 9 puntos."
+    );
+
+
+    calibrarTouch();
+  }
+
+
+  // ===================================================
+  // CALIBRACION LLUVIA
+  // ===================================================
+
+  cargarCalibracionLluvia();
+
+
+  // ===================================================
+  // PRIMERAS LECTURAS ULTRASONICO
+  // ===================================================
+
+  distanciaActual =
+    medirUltrasonico();
+
+
+  actualizarEstadoAgua();
+
+
+  // ===================================================
+  // PRIMERAS LECTURAS ARD-RDS
+  // ===================================================
+  //
+  // El ORDEN aquí también fue corregido.
+  //
+
+  lluviaRaw =
+    medirLluviaAnalogica();
+
+
+  medirLluviaDigital();
+
+
+  lluviaPorcentaje =
+    calcularPorcentajeLluvia(
+      lluviaRaw
+    );
+
+
+  // ===================================================
+  // VALORES INICIALES
+  // ===================================================
+
+  if (
+    distanciaActual > 0
+  ) {
+
+    distanciaMinima =
+      distanciaActual;
+
+
+    distanciaMaxima =
+      distanciaActual;
+  }
+
+
+  lluviaMinima =
+    lluviaPorcentaje;
+
+
+  lluviaMaxima =
+    lluviaPorcentaje;
+
+
+  guardarDatoHistorial();
+
+
+  actualizarBuzzer();
+
+
+  // ===================================================
+  // DASHBOARD
+  // ===================================================
+
+  dibujarPrincipal();
+
+  actualizarPrincipal();
+
+
+  Serial.println();
+  Serial.println(
+    "SISTEMA LISTO"
+  );
+}
+
+
+// ======================================================
+// LOOP
+// ======================================================
+
+void loop() {
+
+  // TOUCH
+
+  procesarTouchUI();
+
+
+  // ===================================================
+  // SENSORES
+  // ===================================================
+
+  if (
+
+    millis() -
+    tiempoSensor >=
+    INTERVALO_SENSOR
+
+  ) {
+
+    tiempoSensor =
+      millis();
+
+
+    actualizarSensores();
+  }
+
+
+  // ===================================================
+  // HISTORIAL
+  // ===================================================
+
+  if (
+
+    lecturasActivas &&
+
+    millis() -
+    tiempoHistorial >=
+    INTERVALO_HISTORIAL
+
+  ) {
+
+    tiempoHistorial =
+      millis();
+
+
+    guardarDatoHistorial();
+  }
+
+
+  // ===================================================
+  // INTERFAZ
+  // ===================================================
+
+  if (
+
+    millis() -
+    tiempoUI >=
+    INTERVALO_UI
+
+  ) {
+
+    tiempoUI =
+      millis();
+
+
+    actualizarInterfazActual();
+  }
+
+
+  // BUZZER INTERMITENTE
+
+  actualizarBuzzer();
+}
